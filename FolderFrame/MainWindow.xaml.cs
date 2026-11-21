@@ -161,6 +161,7 @@ namespace FolderFrame
             AppLogger.Log("[MainWindow] Exit from tray.");
             try
             {
+                TrayIcon.Unregister();
                 _lifecycleManager?.Dispose();
                 Controller.SaveAll();
             }
@@ -191,21 +192,32 @@ namespace FolderFrame
             InitializeServices();
         }
 
-        private void Window_Loaded(object sender, RoutedEventArgs e) => InitializeServices();
+        private void Window_Loaded(object sender, RoutedEventArgs e)
+        {
+            InitializeServices();
+            EnsureTrayIconRegistered();
+        }
+
+        private void EnsureTrayIconRegistered()
+        {
+            if (!TrayIcon.IsRegistered)
+            {
+                try { TrayIcon.Register(); }
+                catch (Exception ex) { AppLogger.Log($"[MainWindow] Tray icon registration failed: {ex.Message}"); }
+            }
+        }
 
         private void InitializeServices()
         {
             if (_servicesInitialized) return;
             _servicesInitialized = true;
 
-            try { TrayIcon.Register(); }
-            catch (Exception ex) { AppLogger.Log($"[MainWindow] Tray icon registration failed: {ex.Message}"); }
+            EnsureTrayIconRegistered();
 
             _lifecycleManager = new SystemLifecycleManager(this);
             _lifecycleManager.DesktopRecoveryRequested += reason => Dispatcher.Invoke(() =>
             {
                 AppLogger.Log($"[MainWindow] Recovery requested: {reason}");
-                try { TrayIcon.Register(); } catch { }
                 Controller.RefreshWindows();
             });
             _lifecycleManager.DesktopShellRecreated += () => Dispatcher.Invoke(() =>
@@ -269,6 +281,7 @@ namespace FolderFrame
 
         protected override void OnClosed(EventArgs e)
         {
+            try { TrayIcon.Unregister(); } catch { }
             if (_foregroundHook != IntPtr.Zero) UnhookWinEvent(_foregroundHook);
             _foregroundFollowUp?.Stop();
             _lifecycleManager?.Dispose();
