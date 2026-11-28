@@ -481,8 +481,8 @@ namespace FolderFrame
                 if (placement == null) return;
                 var p = placement.Value;
                 EnsureCollapsedPixelSize(p.Scale, p.Width, p.Height, reason);
-                MoveCollapsedToPx(p.X, p.Y, reason, p.Temporary);
                 if (resolveOverlaps) _controller.ResolveTemporaryOverlaps(reason);
+                else MoveCollapsedToPx(p.X, p.Y, reason, p.Temporary);
             }
             catch (Exception ex)
             {

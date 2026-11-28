@@ -153,7 +153,8 @@ namespace FolderFrame.Core
                     continue;
                 }
                 if (_visible && !w.IsVisible) w.Show();
-                w.RestoreSavedPosition("refresh", resolveOverlaps: false);
+                if (w.ComputeTargetPlacement() is { } p)
+                    w.EnsureCollapsedPixelSize(p.Scale, p.Width, p.Height, "refresh");
             }
             ResolveTemporaryOverlaps("refresh");
         }
@@ -175,8 +176,8 @@ namespace FolderFrame.Core
         }
 
         /// <summary>
-        /// Separates any collapsed icons whose adapted screen positions overlap (e.g. when display
-        /// scaling increases on a virtual/remote desktop), without touching their saved positions.
+        /// Places collapsed icons at their target positions and separates any that overlap
+        /// (e.g. when display scaling increases on a virtual/remote desktop), without touching saved positions.
         /// </summary>
         public void ResolveTemporaryOverlaps(string reason)
         {
@@ -189,13 +190,19 @@ namespace FolderFrame.Core
                 var p = w.ComputeTargetPlacement();
                 if (p != null) placements.Add(p.Value);
             }
-            if (placements.Count <= 1) return;
+            if (placements.Count == 0) return;
 
             foreach (var group in placements.GroupBy(p => p.Work))
             {
                 var work = group.Key;
                 var items = group.ToList();
-                if (items.Count <= 1) continue;
+                if (items.Count == 1)
+                {
+                    var only = items[0];
+                    only.Window.EnsureCollapsedPixelSize(only.Scale, only.Width, only.Height, reason);
+                    only.Window.MoveCollapsedToPx(only.X, only.Y, reason, only.Temporary);
+                    continue;
+                }
 
                 int n = items.Count;
                 int[] xs = new int[n];
