@@ -30,6 +30,14 @@ namespace FolderFrame.Core
         public double PosX { get; set; } = 100;
         public double PosY { get; set; } = 100;
 
+        /// <summary>WorkingArea (physical pixels) and DPI scale when PosX/PosY were saved.</summary>
+        public double RefScale { get; set; }
+        public int RefWorkLeft { get; set; }
+        public int RefWorkTop { get; set; }
+        public int RefWorkWidth { get; set; }
+        public int RefWorkHeight { get; set; }
+        public bool HasRefScreen => RefWorkWidth > 0 && RefWorkHeight > 0 && RefScale > 0;
+
         public bool IsLocked { get; set; }
         public OpenTrigger OpenTrigger { get; set; } = OpenTrigger.Hover;
 
@@ -64,6 +72,7 @@ namespace FolderFrame.Core
                 key.SetValue("Title", Title);
                 key.SetValue("PosX", Num(PosX));
                 key.SetValue("PosY", Num(PosY));
+                SaveRefScreen(key);
                 key.SetValue("IsLocked", IsLocked.ToString());
                 key.SetValue("OpenTrigger", ((int)OpenTrigger).ToString());
                 key.SetValue("CardWidth", Num(CardWidth));
@@ -91,12 +100,23 @@ namespace FolderFrame.Core
                 using var key = Registry.CurrentUser.CreateSubKey(KeyPath);
                 key.SetValue("PosX", Num(PosX));
                 key.SetValue("PosY", Num(PosY));
+                SaveRefScreen(key);
                 StampSaved(key);
             }
             catch (Exception ex)
             {
                 AppLogger.Log($"[FolderConfig:{DisplayTitle}] SavePosition failed: {ex.Message}");
             }
+        }
+
+        private void SaveRefScreen(RegistryKey key)
+        {
+            if (!HasRefScreen) return;
+            key.SetValue("RefScale", Num(RefScale));
+            key.SetValue("RefWorkLeft", RefWorkLeft.ToString(CultureInfo.InvariantCulture));
+            key.SetValue("RefWorkTop", RefWorkTop.ToString(CultureInfo.InvariantCulture));
+            key.SetValue("RefWorkWidth", RefWorkWidth.ToString(CultureInfo.InvariantCulture));
+            key.SetValue("RefWorkHeight", RefWorkHeight.ToString(CultureInfo.InvariantCulture));
         }
 
         private void StampSaved(RegistryKey key)
@@ -132,6 +152,11 @@ namespace FolderFrame.Core
                 c.Title = Str(key, "Title", "");
                 c.PosX = Dbl(key, "PosX", c.PosX);
                 c.PosY = Dbl(key, "PosY", c.PosY);
+                c.RefScale = Dbl(key, "RefScale", 0);
+                c.RefWorkLeft = (int)Dbl(key, "RefWorkLeft", 0);
+                c.RefWorkTop = (int)Dbl(key, "RefWorkTop", 0);
+                c.RefWorkWidth = (int)Dbl(key, "RefWorkWidth", 0);
+                c.RefWorkHeight = (int)Dbl(key, "RefWorkHeight", 0);
                 c.IsLocked = Bool(key, "IsLocked", false);
                 c.OpenTrigger = (OpenTrigger)Math.Clamp((int)Dbl(key, "OpenTrigger", 0), 0, 2);
                 c.CardWidth = Dbl(key, "CardWidth", c.CardWidth);

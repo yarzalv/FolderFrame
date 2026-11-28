@@ -178,7 +178,8 @@ namespace FolderFrame
                 Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
                 {
                     if (_isExpanded || _isAnimating) Collapse(instant: true);
-                    RestoreSavedPosition("display scale changed");
+                    RestoreSavedPosition("display scale changed", resolveOverlaps: false);
+                    _controller.ScheduleOverlapResolution();
                 });
             }
             return IntPtr.Zero;
@@ -321,8 +322,14 @@ namespace FolderFrame
                 else return;
 
                 double scale = DpiScale;
+                var work = System.Windows.Forms.Screen.FromHandle(h).WorkingArea;
                 Config.PosX = r.Left / scale;
                 Config.PosY = r.Top / scale;
+                Config.RefScale = scale;
+                Config.RefWorkLeft = work.Left;
+                Config.RefWorkTop = work.Top;
+                Config.RefWorkWidth = work.Width;
+                Config.RefWorkHeight = work.Height;
                 Config.SavePosition();
             }
             catch (Exception ex)
@@ -331,46 +338,151 @@ namespace FolderFrame
             }
         }
 
+        internal readonly struct TargetIconPlacement
+        {
+            public TargetIconPlacement(FolderWindow window, int x, int y, int width, int height, System.Drawing.Rectangle work, double scale, bool temporary)
+            {
+                Window = window;
+                X = x;
+                Y = y;
+                Width = width;
+                Height = height;
+                Work = work;
+                Scale = scale;
+                Temporary = temporary;
+            }
+
+            public FolderWindow Window { get; }
+            public int X { get; }
+            public int Y { get; }
+            public int Width { get; }
+            public int Height { get; }
+            public System.Drawing.Rectangle Work { get; }
+            public double Scale { get; }
+            public bool Temporary { get; }
+        }
+
+        internal TargetIconPlacement? ComputeTargetPlacement()
+        {
+            if (_isExpanded || _isAnimating || _dragMoving || _isDragging) return null;
+            var h = Handle;
+            if (h == IntPtr.Zero || !GetWindowRect(h, out RECT r)) return null;
+
+            double scale = DpiScale;
+            int w = (int)Math.Round(IconWidth * scale), hgt = (int)Math.Round(IconHeight * scale);
+
+            int rawX = (int)Math.Round(Config.PosX * scale);
+            int rawY = (int)Math.Round(Config.PosY * scale);
+
+            System.Drawing.Rectangle work;
+            int targetX;
+            int targetY;
+            bool adapted = false;
+
+            if (Config.HasRefScreen)
+            {
+                int refCenterX = Config.RefWorkLeft + Config.RefWorkWidth / 2;
+                int refCenterY = Config.RefWorkTop + Config.RefWorkHeight / 2;
+                work = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(refCenterX, refCenterY)).WorkingArea;
+
+                bool sameScale = Math.Abs(scale - Config.RefScale) < 0.01;
+                bool sameWorkSize = work.Left == Config.RefWorkLeft && work.Top == Config.RefWorkTop
+                    && work.Width == Config.RefWorkWidth && Math.Abs(work.Height - Config.RefWorkHeight) <= 48;
+                bool rawFits = rawX >= work.Left && rawX + w <= work.Right && rawY >= work.Top && rawY + hgt <= work.Bottom;
+
+                if (sameScale && sameWorkSize && rawFits)
+                {
+                    targetX = rawX;
+                    targetY = rawY;
+                }
+                else
+                {
+                    double savedPxX = Config.PosX * Config.RefScale;
+                    double savedPxY = Config.PosY * Config.RefScale;
+                    double refIconW = IconWidth * Config.RefScale;
+                    double refIconH = IconHeight * Config.RefScale;
+                    double availRefW = Math.Max(1.0, Config.RefWorkWidth - refIconW);
+                    double availRefH = Math.Max(1.0, Config.RefWorkHeight - refIconH);
+
+                    double ratioX = Math.Clamp((savedPxX - Config.RefWorkLeft) / availRefW, 0.0, 1.0);
+                    double ratioY = Math.Clamp((savedPxY - Config.RefWorkTop) / availRefH, 0.0, 1.0);
+
+                    targetX = work.Left + (int)Math.Round(ratioX * Math.Max(0, work.Width - w));
+                    targetY = work.Top + (int)Math.Round(ratioY * Math.Max(0, work.Height - hgt));
+                    adapted = true;
+                }
+            }
+            else
+            {
+                work = System.Windows.Forms.Screen.FromRectangle(new System.Drawing.Rectangle(rawX, rawY, w, hgt)).WorkingArea;
+                bool rawFits = rawX >= work.Left && rawX + w <= work.Right && rawY >= work.Top && rawY + hgt <= work.Bottom;
+
+                // Legacy configs (saved before RefWork existed) stored DIPs from a 1.0-scale screen:
+                // if scaling up pushed them off-screen while the unscaled coords fit, map from 1.0 scale.
+                if (!rawFits && scale > 1.01
+                    && Config.PosX >= work.Left && Config.PosX + IconWidth <= work.Right
+                    && Config.PosY >= work.Top && Config.PosY + IconHeight <= work.Bottom)
+                {
+                    double ratioX = Math.Clamp((Config.PosX - work.Left) / Math.Max(1.0, work.Width - IconWidth), 0.0, 1.0);
+                    double ratioY = Math.Clamp((Config.PosY - work.Top) / Math.Max(1.0, work.Height - IconHeight), 0.0, 1.0);
+                    targetX = work.Left + (int)Math.Round(ratioX * Math.Max(0, work.Width - w));
+                    targetY = work.Top + (int)Math.Round(ratioY * Math.Max(0, work.Height - hgt));
+                    adapted = true;
+                }
+                else
+                {
+                    targetX = rawX;
+                    targetY = rawY;
+                }
+            }
+
+            int visibleX = Math.Clamp(targetX, work.Left, Math.Max(work.Left, work.Right - w));
+            int visibleY = Math.Clamp(targetY, work.Top, Math.Max(work.Top, work.Bottom - hgt));
+            bool temporary = adapted || visibleX != targetX || visibleY != targetY;
+
+            return new TargetIconPlacement(this, visibleX, visibleY, w, hgt, work, scale, temporary);
+        }
+
+        internal void EnsureCollapsedPixelSize(double scale, int w, int hgt, string reason)
+        {
+            var h = Handle;
+            if (h == IntPtr.Zero || !GetWindowRect(h, out RECT r)) return;
+            if (Math.Abs(r.Right - r.Left - w) > 1 || Math.Abs(r.Bottom - r.Top - hgt) > 1)
+            {
+                Width = IconWidth;
+                Height = IconHeight;
+                SetWindowPos(h, IntPtr.Zero, 0, 0, w, hgt, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                AppLogger.Log($"[FolderWindow:{Config.DisplayTitle}] Resized icon to {w}x{hgt} px for scale {scale:0.##} ({reason}).");
+            }
+            if (_thumbnailScale > 0 && Math.Abs(scale - _thumbnailScale) > 0.01) ReloadFolder();
+        }
+
+        internal void MoveCollapsedToPx(int x, int y, string reason, bool temporary)
+        {
+            var h = Handle;
+            if (h == IntPtr.Zero || !GetWindowRect(h, out RECT r)) return;
+            if (Math.Abs(r.Left - x) > 1 || Math.Abs(r.Top - y) > 1)
+            {
+                AppLogger.Log($"[FolderWindow:{Config.DisplayTitle}] Icon at px ({r.Left},{r.Top}) -> ({x},{y}) ({reason}{(temporary ? "; adapted for current screen, saved spot kept" : "")}).");
+                SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            KeepBehind();
+        }
+
         /// <summary>
-        /// Moves the collapsed icon back to its saved position. If that spot is off the current
-        /// screen (smaller resolution in a remote session, unplugged monitor), it is shown at the
-        /// nearest visible place instead, without touching the saved position, so the layout comes
-        /// back when the screen does.
+        /// Moves the collapsed icon back to its saved position (adapting proportionally if the screen
+        /// resolution or DPI scale differs, without overwriting the saved coordinates or clipping).
         /// </summary>
-        public void RestoreSavedPosition(string reason)
+        public void RestoreSavedPosition(string reason, bool resolveOverlaps = true)
         {
             try
             {
-                if (_isExpanded || _isAnimating || _dragMoving || _isDragging) return;
-                var h = Handle;
-                if (h == IntPtr.Zero || !GetWindowRect(h, out RECT r)) return;
-                double scale = DpiScale;
-                int w = (int)Math.Round(IconWidth * scale), hgt = (int)Math.Round(IconHeight * scale);
-
-                // After a display-scale change the window can keep its old pixel size
-                if (Math.Abs(r.Right - r.Left - w) > 1 || Math.Abs(r.Bottom - r.Top - hgt) > 1)
-                {
-                    Width = IconWidth;
-                    Height = IconHeight;
-                    SetWindowPos(h, IntPtr.Zero, 0, 0, w, hgt, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-                    AppLogger.Log($"[FolderWindow:{Config.DisplayTitle}] Resized icon to {w}x{hgt} px for scale {scale:0.##} ({reason}).");
-                }
-                // Thumbnails are rendered for a given scale; redo them if it changed
-                if (_thumbnailScale > 0 && Math.Abs(scale - _thumbnailScale) > 0.01) ReloadFolder();
-                int targetX = (int)Math.Round(Config.PosX * scale);
-                int targetY = (int)Math.Round(Config.PosY * scale);
-
-                var work = System.Windows.Forms.Screen.FromRectangle(new System.Drawing.Rectangle(targetX, targetY, w, hgt)).WorkingArea;
-                int visibleX = Math.Clamp(targetX, work.Left, Math.Max(work.Left, work.Right - w));
-                int visibleY = Math.Clamp(targetY, work.Top, Math.Max(work.Top, work.Bottom - hgt));
-                bool temporary = visibleX != targetX || visibleY != targetY;
-
-                if (Math.Abs(r.Left - visibleX) > 1 || Math.Abs(r.Top - visibleY) > 1)
-                {
-                    AppLogger.Log($"[FolderWindow:{Config.DisplayTitle}] Icon at px ({r.Left},{r.Top}) -> ({visibleX},{visibleY}) ({reason}{(temporary ? "; saved spot is off this screen, kept for later" : "")}).");
-                    SetWindowPos(h, IntPtr.Zero, visibleX, visibleY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-                }
-                KeepBehind();
+                var placement = ComputeTargetPlacement();
+                if (placement == null) return;
+                var p = placement.Value;
+                EnsureCollapsedPixelSize(p.Scale, p.Width, p.Height, reason);
+                MoveCollapsedToPx(p.X, p.Y, reason, p.Temporary);
+                if (resolveOverlaps) _controller.ResolveTemporaryOverlaps(reason);
             }
             catch (Exception ex)
             {
@@ -752,15 +864,10 @@ namespace FolderFrame
 
             // Back to the exact physical position the icon had before opening, unless the display
             // scale changed meanwhile: then that pixel position is stale and the saved one is used
-            if (_hasAnchorRectPx && Math.Abs(DpiScale - _expandScale) < 0.01)
+            bool scaleChanged = !(_hasAnchorRectPx && Math.Abs(DpiScale - _expandScale) < 0.01);
+            if (!scaleChanged)
             {
                 SetWindowPos(h, IntPtr.Zero, _anchorRectPx.Left, _anchorRectPx.Top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-            else
-            {
-                double scale = DpiScale;
-                SetWindowPos(h, IntPtr.Zero, (int)Math.Round(Config.PosX * scale), (int)Math.Round(Config.PosY * scale),
-                    (int)Math.Round(IconWidth * scale), (int)Math.Round(IconHeight * scale), SWP_NOZORDER | SWP_NOACTIVATE);
             }
             _hasAnchorRectPx = false;
 
@@ -768,7 +875,8 @@ namespace FolderFrame
             _isAnimating = false;
             _lastCollapseTime = DateTime.Now;
             _foregroundAtExpand = IntPtr.Zero;
-            KeepBehind();
+            if (scaleChanged) RestoreSavedPosition("collapse after scale change");
+            else KeepBehind();
 
             // If the cursor is still on the icon, don't let hover reopen it until the cursor leaves
             if (GetWindowRect(h, out RECT iconRect))
